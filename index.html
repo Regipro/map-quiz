@@ -1,0 +1,635 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Map Quiz – Premade Sets Only</title>
+
+  <!-- MapLibre GL JS -->
+  <link href="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.css" rel="stylesheet" />
+  <script src="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.js"></script>
+
+  <!-- TopoJSON client for US states -->
+  <script src="https://unpkg.com/topojson-client@3"></script>
+
+  <style>
+    :root{
+      --bg:#0b1220; --panel:#111827; --muted:#6b7280; --accent:#22d3ee;
+      --ok:#10b981; --ok-sea:#1e3a8a; --bad:#ef4444; --pending:#f59e0b; --white:#ffffff;
+    }
+    *{box-sizing:border-box}
+    html,body{height:100%;margin:0;background:var(--bg);color:#e5e7eb;font-family:system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, Noto Sans, Helvetica, Arial, "Apple Color Emoji", "Segoe UI Emoji"}
+    #app{display:grid;grid-template-rows:auto 1fr;gap:10px;height:100%;position:relative;}
+    header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;padding:10px 12px;background:linear-gradient(180deg,#0f172a,#0b1220);border-bottom:1px solid #1f2937;}
+    header h1{font-size:18px;margin:0;font-weight:600;letter-spacing:.3px}
+    .promptBig{font-size:24px;font-weight:800;margin-left:8px;flex:1;min-width:220px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    header .controls{display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:flex-end}
+    .panel{background:var(--panel);border:1px solid #1f2937;border-radius:12px;padding:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+    select,button{background:#0b1220;color:#e5e7eb;border:1px solid #263244;border-radius:10px;padding:8px 10px;font-size:14px}
+    button{cursor:pointer;transition:.15s transform ease, .15s background ease}
+    button:hover{transform:translateY(-1px)}
+    button.primary{background:var(--accent);color:#001018;border-color:#0ea5b5}
+    button.ghost{background:transparent}
+    #map{width:100%;height:100%;border-top:1px solid #1f2937}
+    #legend{position:absolute;bottom:14px;left:14px;z-index:10;background:#0b1220cc;border:1px solid #263244;border-radius:12px;padding:10px;line-height:1.6}
+    .swatch{display:inline-block;width:14px;height:14px;border-radius:4px;margin-right:6px;vertical-align:middle;border:1px solid #1f2937}
+    .swatch.white{background:#ffffff}
+    .swatch.pending{background:var(--pending)}
+    .swatch.ok{background:var(--ok)}
+    .swatch.oksea{background:var(--ok-sea)}
+    .swatch.bad{background:var(--bad)}
+    #result{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);z-index:20;background:#0b1220f2;border:1px solid #263244;border-radius:14px;padding:24px 26px;display:none;text-align:center;max-width:90vw}
+    #result h2{margin:0 0 8px 0;font-size:26px}
+    #result .bigScore{font-size:20px;margin:6px 0 2px}
+    #result .bigPct{font-size:18px;color:#9ca3af}
+    .grow{flex:1}
+    .pill{padding:6px 10px;border-radius:999px;border:1px solid #263244;background:#0b1220;color:#9ca3af;font-size:12px}
+    .replayBtn{margin-left:8px;padding:6px 8px;font-size:16px;line-height:1;border-radius:8px}
+  </style>
+
+  <!-- PWA hooks (outside of <style>) -->
+  <link rel="manifest" href="manifest.webmanifest" />
+  <script>
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('./sw.js');
+    }
+  </script>
+</head>
+
+<body>
+  <div id="app">
+    <header>
+      <h1>🗺️ Map Quiz — Premade Sets</h1>
+      <div id="promptBig" class="promptBig" title="Current question" style="display:none">
+        Find: <span id="promptName"></span>
+        <button id="replayBtn" class="ghost replayBtn" title="Replay name" aria-label="Replay name">🔊</button>
+      </div>
+      <div class="controls panel" id="controls">
+        <label class="nowrap">Quiz
+          <select id="presetSelect" style="min-width:260px"></select>
+        </label>
+        <span class="pill" id="quizInfo">No quiz selected</span>
+        <div class="grow"></div>
+        <button id="startBtn" class="primary">Start Quiz</button>
+        <button id="resetBtn" class="ghost" title="Restart this quiz">Restart</button>
+        <button id="newQuizBtn" class="ghost" title="Stop & pick another quiz">New Quiz</button>
+      </div>
+    </header>
+
+    <div id="map"></div>
+
+    <div id="legend">
+      <div><span class="swatch white"></span>Not in quiz (within view)</div>
+      <div><span class="swatch pending"></span>In quiz (not answered)</div>
+      <div><span class="swatch ok"></span>Correct (land)</div>
+      <div><span class="swatch oksea"></span>Correct (water)</div>
+      <div><span class="swatch bad"></span>Incorrect</div>
+    </div>
+
+    <div id="result">
+      <h2>Quiz Complete 🎉</h2>
+      <div class="bigScore" id="grade"></div>
+      <div class="bigPct" id="percent"></div>
+      <div style="margin-top:14px; display:flex; gap:10px; justify-content:center; flex-wrap:wrap;">
+        <button id="restartSame" class="primary">Restart Quiz!</button>
+        <button id="resultNewQuiz" class="ghost">New Quiz</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+// ======= PREMADE QUIZZES (edit this array to change the app content) =======
+const PRESETS = [
+  // --- USA ---
+  { title: 'USA — Western States', continent: 'USA', items: [
+    'Washington','Oregon','California','Nevada','Idaho','Montana','Wyoming','Utah','Arizona','New Mexico','Colorado','Alaska','Hawaii'] },
+  { title: 'USA — Central States', continent: 'USA', items: [
+    'North Dakota','South Dakota','Nebraska','Kansas','Oklahoma','Texas','Minnesota','Iowa','Missouri','Arkansas','Louisiana','Wisconsin','Illinois','Indiana','Kentucky','Tennessee'] },
+  { title: 'USA — Eastern States', continent: 'USA', items: [
+    'Mississippi','Alabama','Georgia','Florida','South Carolina','North Carolina','Virginia','West Virginia','Maryland','Delaware','Pennsylvania','Michigan','Ohio','New York','New Jersey','Connecticut','Rhode Island','Massachusetts','Vermont','New Hampshire','Maine'] },
+
+  // --- Europe ---
+  { title: 'Europe — Western', continent: 'Europe', items: [
+    'Ireland','United Kingdom','Iceland','Norway','Sweden','Finland','Denmark','Netherlands','Belgium','Luxembourg','Germany','France','Switzerland','Monaco','Liechtenstein','Austria','Andorra','Spain','Portugal','Italy','San Marino','Vatican City','Malta'] },
+  { title: 'Europe — Eastern', continent: 'Europe', items: [
+    'Poland','Czechia','Slovakia','Hungary','Romania','Bulgaria','Moldova','Ukraine','Belarus','Lithuania','Latvia','Estonia','Albania','North Macedonia','Bosnia and Herzegovina','Serbia','Montenegro','Kosovo','Croatia','Slovenia','Greece','Russian Federation'] },
+
+  // --- Africa ---
+  { title: 'Africa — North', continent: 'Africa', items: [
+    'Morocco','Algeria','Tunisia','Libya','Egypt','Western Sahara'] },
+  { title: 'Africa — West', continent: 'Africa', items: [
+    'Mauritania','Senegal','Gambia','Cabo Verde','Guinea-Bissau','Guinea','Sierra Leone','Liberia','Côte d\'Ivoire','Ghana','Togo','Benin','Burkina Faso','Niger','Nigeria','Cameroon','Chad','Central African Republic'] },
+  { title: 'Africa — East', continent: 'Africa', items: [
+    'Sudan','South Sudan','Eritrea','Djibouti','Ethiopia','Somalia','Kenya','Uganda','Rwanda','Burundi','Tanzania'] },
+  { title: 'Africa — South', continent: 'Africa', items: [
+    'Angola','Zambia','Zimbabwe','Malawi','Mozambique','Namibia','Botswana','South Africa','Lesotho','Eswatini','Madagascar','Comoros','Mauritius','Seychelles','Gabon','Equatorial Guinea','Republic of the Congo','Democratic Republic of the Congo'] },
+   { title: 'Africa — All Countries - Marie', continent: 'Africa', items: [
+    'Morocco','Libya','Algeria','Egypt','Tunisia','Gambia','Burkina Faso','Senegal','Guinea-Bissau','Sierra Leone','Benin','Guinea','Ghana','Western Sahara','Mali','Mauritania','Togo','Eritrea','Liberia','Niger','Sudan','South Sudan','Chad','Ethiopia','Djibouti','Nigeria','Ivory Coast','Tanzania','Rwanda','Burundi','Somalia','Kenya','Uganda','Democratic Republic of the Congo','Republic of the Congo','Gabon','Equatorial Guinea','Cameroon','Central African Republic','Botswana','Lesotho','Madagascar','Malawi','Mozambique','Namibia','South Africa','Swaziland - Eswatini','Zambia','Zimbabwe','Angola'
+] },
+
+  // --- North America (Canada + Central America + Caribbean) ---
+  { title: 'North America — Canada, Central America & Caribbean', continent: 'North America', items: [
+    'Mexico','Guatemala','Belize','Honduras','El Salvador','Nicaragua','Costa Rica','Panama','Bahamas','Cuba','Jamaica','Haiti','Dominican Republic'] },
+
+  // --- South America ---
+  { title: 'South America — Northern', continent: 'South America', items: [
+    'Colombia','Venezuela','Guyana','Suriname','Brazil','Ecuador'] },
+  { title: 'South America — Southern', continent: 'South America', items: [
+    'Peru','Bolivia','Chile','Argentina','Uruguay','Paraguay'] },
+
+  // --- Asia ---
+  { title: 'Asia — Middle East', continent: 'Asia', items: [
+    'Turkey','Cyprus','Syria','Lebanon','Israel','Palestine','Jordan','Iraq','Iran','Kuwait','Saudi Arabia','Bahrain','Qatar','United Arab Emirates','Oman','Yemen'] },
+  { title: 'Asia — Western', continent: 'Asia', items: [
+    'Afghanistan','Pakistan','India','Nepal','Bhutan','Bangladesh','Sri Lanka','Maldives','Kazakhstan','Kyrgyzstan','Tajikistan','Turkmenistan','Uzbekistan','Armenia','Azerbaijan','Georgia'] },
+  { title: 'Asia — Eastern', continent: 'Asia', items: [
+    'China','Mongolia','North Korea','South Korea','Japan','Taiwan','Myanmar','Thailand','Laos','Cambodia','Vietnam','Malaysia','Singapore','Brunei','Philippines','Indonesia','Timor-Leste'] }
+];
+
+// ======= App State =======
+let map;
+let countryGeoJSON = null; // Natural Earth countries
+let seasGeoJSON = null;    // Natural Earth marine polys
+let usStatesGeoJSON = null; // us-atlas -> states (geojson)
+
+let currentMode = 'world'; // 'world' | 'usa'
+let selectedItems = new Set(); // display names in current quiz
+let quizOrderDisplay = []; // randomized order of display names
+let quizOrderDataset = []; // parallel array of dataset (canonical) names
+let quizIndex = 0;
+let correct = 0, total = 0;
+let loadedPresets = PRESETS.slice(); // fixed in-file
+
+// Layer ids
+const LAYERS = {
+  worldBase: 'world-base',
+  seasBase: 'seas-base',
+  usBase: 'us-base',
+  quizPendingLand: 'quiz-pending-land',
+  quizCorrectLand: 'quiz-correct-land',
+  quizWrongLand: 'quiz-wrong-land',
+  quizPendingSea: 'quiz-pending-sea',
+  quizCorrectSea: 'quiz-correct-sea',
+  quizWrongSea: 'quiz-wrong-sea'
+};
+
+// Colors
+const COLOR_PENDING = '#f59e0b';
+const COLOR_CORRECT_LAND = '#10b981';
+const COLOR_CORRECT_SEA = '#1e3a8a';
+const COLOR_WRONG = '#ef4444';
+
+// ======= UI Elements =======
+const presetSelect = document.getElementById('presetSelect');
+const quizInfo = document.getElementById('quizInfo');
+const startBtn = document.getElementById('startBtn');
+const resetBtn = document.getElementById('resetBtn');
+const newQuizBtn = document.getElementById('newQuizBtn');
+const promptBig = document.getElementById('promptBig');
+const promptNameEl = document.getElementById('promptName');
+const resultBox = document.getElementById('result');
+const gradeEl = document.getElementById('grade');
+const percentEl = document.getElementById('percent');
+const restartSameBtn = document.getElementById('restartSame');
+const resultNewQuizBtn = document.getElementById('resultNewQuiz');
+const replayBtn = document.getElementById('replayBtn');
+
+// ======= Voice =======
+let voices = [];
+let selectedVoiceURI = null;
+const DEFAULT_RATE = 0.7; // ~70% speed
+const SPEAK_DELAY_MS = 250; // extra delay to avoid BT cutoff
+let pendingSpeakTimer = null;
+
+function chooseDefaultVoice(){
+  voices = window.speechSynthesis ? window.speechSynthesis.getVoices() : [];
+  let pick = voices.find(v=>v.name === 'Google US English' && v.lang === 'en-US');
+  if(!pick) pick = voices.find(v=>v.lang === 'en-US');
+  selectedVoiceURI = pick ? pick.voiceURI : null;
+}
+if('speechSynthesis' in window){
+  chooseDefaultVoice();
+  window.speechSynthesis.onvoiceschanged = chooseDefaultVoice;
+}
+function speak(text, {delayMs=SPEAK_DELAY_MS}={}){
+  try{
+    if(pendingSpeakTimer){ clearTimeout(pendingSpeakTimer); pendingSpeakTimer=null; }
+    if('speechSynthesis' in window){ window.speechSynthesis.cancel(); }
+    pendingSpeakTimer = setTimeout(()=>{
+      pendingSpeakTimer = null;
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.lang = 'en-US';
+      utter.rate = DEFAULT_RATE;
+      if(selectedVoiceURI && voices.length){
+        const v = voices.find(v=>v.voiceURI===selectedVoiceURI);
+        if(v) utter.voice = v;
+      }
+      window.speechSynthesis.speak(utter);
+    }, delayMs);
+  }catch(e){ /* ignore */ }
+}
+
+// ======= Name normalization to dataset =======
+const NAME_ALIASES = new Map([
+  ['Bahamas','The Bahamas'],
+  ['Gambia','The Gambia'],
+  ['Ivory Coast','Côte d\'Ivoire'],
+  ['Swaziland - Eswatini','Eswatini'],
+  ['Swaziland','Eswatini'],
+  ['Cape Verde','Cabo Verde'],
+  ['Czech Republic','Czechia'],
+  ['Burma','Myanmar'],
+  ['Macedonia','North Macedonia'],
+  ['Russia','Russian Federation'],
+  ['Syria','Syria'], // keep as-is
+  ['Palestine','Palestine'],
+]);
+
+function stripDiacritics(s){
+  return s.normalize('NFD').replace(/\p{Diacritic}/gu,'');
+}
+function datasetNameCandidates(displayName){
+  const cand = [displayName, NAME_ALIASES.get(displayName)];
+  return cand.filter(Boolean);
+}
+function findDatasetName(displayName){
+  if(!countryGeoJSON) return displayName; // fallback until loaded
+  const names = countryGeoJSON.features.map(f=>({
+    ds: (f.properties.ADMIN || f.properties.NAME || f.properties.name),
+    plain: stripDiacritics((f.properties.ADMIN || f.properties.NAME || f.properties.name || '')).toLowerCase()
+  }));
+  const tryList = datasetNameCandidates(displayName).map(x=>({orig:x, plain: stripDiacritics(x).toLowerCase()}));
+  // exact (case-insensitive, diacritic-insensitive)
+  for(const t of tryList){
+    const hit = names.find(n=>n.plain===t.plain);
+    if(hit) return hit.ds;
+  }
+  // loose startsWith
+  for(const t of tryList){
+    const hit = names.find(n=>n.plain.startsWith(t.plain));
+    if(hit) return hit.ds;
+  }
+  // loose contains
+  for(const t of tryList){
+    const hit = names.find(n=>n.plain.includes(t.plain));
+    if(hit) return hit.ds;
+  }
+  return displayName; // last resort
+}
+
+// ======= Helpers =======
+function shuffle(arr){ for(let i=arr.length-1;i>0;i--){ const j=Math.floor(Math.random()*(i+1)); [arr[i],arr[j]]=[arr[j],arr[i]]; } return arr; }
+function setQuizInfo(title=''){ quizInfo.textContent = title ? `${title} — ${selectedItems.size} items` : `No quiz selected`; }
+
+// ======= Map Setup =======
+init();
+async function init(){
+  // Map — switch to a LABEL-FREE style (background only). We draw everything ourselves.
+  map = new maplibregl.Map({
+    container: 'map',
+    style: {
+      version: 8,
+      sources: {},
+      layers: [ { id:'bg', type:'background', paint:{'background-color':'#0b1220'} } ]
+    },
+    center: [-30, 25], zoom: 1.3, pitch: 0, bearing: 0, attributionControl: true
+  });
+  map.dragRotate.disable();
+  map.touchZoomRotate.disableRotation();
+  map.addControl(new maplibregl.NavigationControl({visualizePitch:false, showZoom:true, showCompass:false}), 'top-left');
+
+  // Populate quiz dropdown immediately (even before map finishes loading)
+  try { populatePresetDropdown(); } catch(_) {}
+
+  map.on('load', async ()=>{
+    await loadDatasets();
+    addSourcesAndLayers();
+    populatePresetDropdown();
+  });
+
+  // UI events
+  presetSelect.addEventListener('change', ()=>{
+    const idx = parseInt(presetSelect.value,10);
+    if(!isNaN(idx) && loadedPresets[idx]) loadPreset(loadedPresets[idx], {autoshow:false});
+  });
+  startBtn.addEventListener('click', startQuiz);
+  resetBtn.addEventListener('click', ()=> startQuiz(true));
+  newQuizBtn.addEventListener('click', newQuiz);
+  restartSameBtn.addEventListener('click', ()=>{ resultBox.style.display='none'; startQuiz(true); });
+  resultNewQuizBtn.addEventListener('click', ()=>{ resultBox.style.display='none'; newQuiz(); });
+  replayBtn.addEventListener('click', ()=>{
+    const name = (quizIndex < quizOrderDisplay.length) ? quizOrderDisplay[quizIndex] : promptNameEl.textContent;
+    if(name) speak(name);
+  });
+  document.addEventListener('keydown', (e)=>{
+    if(promptBig.style.display === 'none') return;
+    if(e.key && e.key.toLowerCase() === 'r'){
+      e.preventDefault();
+      const name = (quizIndex < quizOrderDisplay.length) ? quizOrderDisplay[quizIndex] : promptNameEl.textContent;
+      if(name) speak(name);
+    }
+  });
+}
+
+function populatePresetDropdown(){
+  presetSelect.innerHTML = '';
+  loadedPresets.forEach((p,i)=>{
+    const opt=document.createElement('option'); opt.value=String(i); opt.textContent=p.title; presetSelect.appendChild(opt);
+  });
+  if(loadedPresets.length){ presetSelect.value = '0'; loadPreset(loadedPresets[0], {autoshow:false}); }
+}
+
+async function loadDatasets(){
+  const countriesUrl = 'https://raw.githubusercontent.com/datasets/geo-countries/master/data/countries.geojson';
+  const seasUrl = 'https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_110m_geography_marine_polys.geojson';
+  const usAtlasUrl = 'https://unpkg.com/us-atlas@3/states-10m.json';
+
+  const [countriesResp, seasResp, usResp] = await Promise.all([
+    fetch(countriesUrl), fetch(seasUrl), fetch(usAtlasUrl)
+  ]);
+  countryGeoJSON = await countriesResp.json();
+  seasGeoJSON = await seasResp.json();
+  const usTopo = await usResp.json();
+  const statesFC = topojson.feature(usTopo, usTopo.objects.states);
+  statesFC.features.forEach(f=>{ f.properties.name = f.properties.name || f.properties.state || f.properties.NAME || f.id; });
+  usStatesGeoJSON = statesFC;
+}
+
+function addSourcesAndLayers(){
+  // WORLD countries
+  map.addSource('worldCountries', { type:'geojson', data: countryGeoJSON });
+  map.addLayer({ id: LAYERS.worldBase, type: 'fill', source: 'worldCountries', paint: { 'fill-color': '#ffffff', 'fill-opacity': 0.8, 'fill-antialias': true } });
+  map.addLayer({ id: 'world-outline', type:'line', source:'worldCountries', paint:{'line-color':'#263244','line-width':0.6} });
+
+  // SEAS
+  map.addSource('marinePolys', { type:'geojson', data: seasGeoJSON });
+  map.addLayer({ id: LAYERS.seasBase, type:'fill', source:'marinePolys', paint:{'fill-color':'#ffffff', 'fill-opacity':0.8, 'fill-antialias': true} });
+  map.addLayer({ id: 'seas-outline', type:'line', source:'marinePolys', paint:{'line-color':'#263244','line-width':0.6} });
+
+  // US STATES
+  map.addSource('usStates', { type:'geojson', data: usStatesGeoJSON });
+  map.addLayer({ id: LAYERS.usBase, type:'fill', source:'usStates', paint:{'fill-color':'#ffffff', 'fill-opacity':0.8, 'fill-antialias': true}, layout:{visibility:'none'} });
+  map.addLayer({ id: 'us-outline', type:'line', source:'usStates', paint:{'line-color':'#263244','line-width':0.6}, layout:{visibility:'none'} });
+
+  // QUIZ OVERLAYS — separate layers for land vs water
+  // Land
+  map.addLayer({ id: LAYERS.quizPendingLand, type:'fill', source:'worldCountries', paint:{'fill-color': COLOR_PENDING, 'fill-opacity': 0.6}, filter:['in', ['coalesce',['get','ADMIN'],['get','NAME'],['get','name']], ['literal',[]]] });
+  map.addLayer({ id: LAYERS.quizCorrectLand, type:'fill', source:'worldCountries', paint:{'fill-color':COLOR_CORRECT_LAND,'fill-opacity':0.65}, filter:['in',['coalesce',['get','ADMIN'],['get','NAME'],['get','name']],['literal',[]]] });
+  map.addLayer({ id: LAYERS.quizWrongLand, type:'fill', source:'worldCountries', paint:{'fill-color':COLOR_WRONG,'fill-opacity':0.6}, filter:['in',['coalesce',['get','ADMIN'],['get','NAME'],['get','name']],['literal',[]]] });
+  // Water
+  map.addLayer({ id: LAYERS.quizPendingSea, type:'fill', source:'marinePolys', paint:{'fill-color': COLOR_PENDING, 'fill-opacity': 0.6}, filter:['in', ['get','name'], ['literal',[]]] });
+  map.addLayer({ id: LAYERS.quizCorrectSea, type:'fill', source:'marinePolys', paint:{'fill-color':COLOR_CORRECT_SEA,'fill-opacity':0.65}, filter:['in',['get','name'],['literal',[]]] });
+  map.addLayer({ id: LAYERS.quizWrongSea, type:'fill', source:'marinePolys', paint:{'fill-color':COLOR_WRONG,'fill-opacity':0.6}, filter:['in',['get','name'],['literal',[]]] });
+
+  // Click handling
+  map.on('click', (e)=>{
+    if(total === 0 || quizIndex >= quizOrderDisplay.length) return; // not in quiz
+
+    const features = map.queryRenderedFeatures(e.point, { layers: [
+      currentMode==='usa' ? LAYERS.usBase : LAYERS.worldBase,
+      LAYERS.seasBase
+    ]});
+
+    const targetDisplay = quizOrderDisplay[quizIndex];
+    const targetDataset = quizOrderDataset[quizIndex];
+
+    // Determine clicked dataset name
+    let clickedDataset = null;
+    let clickedDisplay = null;
+    for(const f of features){
+      if(f.layer.id === LAYERS.seasBase){
+        clickedDataset = f.properties.name; clickedDisplay = clickedDataset; break;
+      } else {
+        const dsName = (currentMode==='usa' ? f.properties.name : (f.properties.ADMIN || f.properties.NAME || f.properties.name));
+        if(dsName){ clickedDataset = dsName; clickedDisplay = dsName; break; }
+      }
+    }
+    if(!clickedDataset) return;
+
+    if(clickedDataset === targetDataset){
+      correct++;
+      markFeature(targetDataset, 'correct');
+    }else{
+      markFeature(targetDataset, 'wrong');
+    }
+    quizIndex++;
+
+    if(quizIndex < quizOrderDisplay.length){
+      showPrompt(quizOrderDisplay[quizIndex]);
+    }else{
+      endQuiz();
+    }
+  });
+}
+
+function refreshLayers(){
+  const displayNames = Array.from(selectedItems);
+  // Map display names -> dataset names (robust to aliases/diacritics)
+  const dsNames = displayNames.map(findDatasetName);
+
+  const seaNameSet = new Set(seasGeoJSON?.features.map(f=>f.properties.name) || []);
+  const landInQuiz = dsNames.filter(n=>!seaNameSet.has(n));
+  const seaInQuiz = dsNames.filter(n=>seaNameSet.has(n));
+
+  if(currentMode==='usa'){
+    // Show US; hide world & seas
+    map.setLayoutProperty(LAYERS.usBase,'visibility','visible');
+    map.setLayoutProperty('us-outline','visibility','visible');
+    map.setLayoutProperty(LAYERS.worldBase,'visibility','none');
+    map.setLayoutProperty('world-outline','visibility','none');
+    map.setLayoutProperty(LAYERS.seasBase,'visibility','none');
+    map.setLayoutProperty('seas-outline','visibility','none');
+
+    // Land quiz layers switch to US source; seas hidden
+    replaceLayerSource(LAYERS.quizPendingLand,'usStates',['in',['get','name'],['literal',displayNames]]);
+    replaceLayerSource(LAYERS.quizCorrectLand,'usStates',['in',['get','name'],['literal',[]]]);
+    replaceLayerSource(LAYERS.quizWrongLand,'usStates',['in',['get','name'],['literal',[]]]);
+
+    hideLayer(LAYERS.quizPendingSea); hideLayer(LAYERS.quizCorrectSea); hideLayer(LAYERS.quizWrongSea);
+  }else{
+    // Show world & seas; hide US
+    map.setLayoutProperty(LAYERS.usBase,'visibility','none');
+    map.setLayoutProperty('us-outline','visibility','none');
+    map.setLayoutProperty(LAYERS.worldBase,'visibility','visible');
+    map.setLayoutProperty('world-outline','visibility','visible');
+    map.setLayoutProperty(LAYERS.seasBase,'visibility','visible');
+    map.setLayoutProperty('seas-outline','visibility','visible');
+
+    // Land layers -> world source (use dataset names)
+    replaceLayerSource(LAYERS.quizPendingLand,'worldCountries',['in',['coalesce',['get','ADMIN'],['get','NAME'],['get','name']],['literal',landInQuiz]]);
+    replaceLayerSource(LAYERS.quizCorrectLand,'worldCountries',['in',['coalesce',['get','ADMIN'],['get','NAME'],['get','name']],['literal',[]]]);
+    replaceLayerSource(LAYERS.quizWrongLand,'worldCountries',['in',['coalesce',['get','ADMIN'],['get','NAME'],['get','name']],['literal',[]]]);
+
+    // Sea layers -> marine source
+    showLayer(LAYERS.quizPendingSea); showLayer(LAYERS.quizCorrectSea); showLayer(LAYERS.quizWrongSea);
+    map.setFilter(LAYERS.quizPendingSea, ['in',['get','name'],['literal', seaInQuiz]]);
+    map.setFilter(LAYERS.quizCorrectSea, ['in',['get','name'],['literal', []]]);
+    map.setFilter(LAYERS.quizWrongSea, ['in',['get','name'],['literal', []]]);
+  }
+}
+
+function hideLayer(id){ if(map.getLayer(id)) map.setLayoutProperty(id,'visibility','none'); }
+function showLayer(id){ if(map.getLayer(id)) map.setLayoutProperty(id,'visibility','visible'); }
+
+function replaceLayerSource(layerId, sourceId, filter){
+  if(map.getLayer(layerId)) map.removeLayer(layerId);
+  const paint = (layerId===LAYERS.quizPendingLand)? {'fill-color':COLOR_PENDING,'fill-opacity':0.6}
+              : (layerId===LAYERS.quizCorrectLand)? {'fill-color':COLOR_CORRECT_LAND,'fill-opacity':0.65}
+              : (layerId===LAYERS.quizWrongLand)? {'fill-color':COLOR_WRONG,'fill-opacity':0.6}
+              : (layerId===LAYERS.quizPendingSea)? {'fill-color':COLOR_PENDING,'fill-opacity':0.6}
+              : (layerId===LAYERS.quizCorrectSea)? {'fill-color':COLOR_CORRECT_SEA,'fill-opacity':0.65}
+              : {'fill-color':COLOR_WRONG,'fill-opacity':0.6};
+  map.addLayer({ id: layerId, type:'fill', source: sourceId, paint, filter });
+  showLayer(layerId);
+}
+
+// ======= Robust BBox (no Turf dependency) =======
+function bboxFromGeoJSON(geo){
+  let minX=Infinity, minY=Infinity, maxX=-Infinity, maxY=-Infinity;
+  function track(pt){ const x=pt[0], y=pt[1]; if(x<minX) minX=x; if(y<minY) minY=y; if(x>maxX) maxX=x; if(y>maxY) maxY=y; }
+  function walkCoords(coords){ if(typeof coords[0]==='number') { track(coords); return; } for(const c of coords) walkCoords(c); }
+  function walkGeom(g){ if(!g) return; if(g.type==='GeometryCollection'){ for(const gg of g.geometries) walkGeom(gg);} else { walkCoords(g.coordinates);} }
+  if(!geo) return null;
+  if(geo.type==='FeatureCollection'){ for(const f of geo.features) walkGeom(f.geometry); }
+  else if(geo.type==='Feature'){ walkGeom(geo.geometry); }
+  else{ walkGeom(geo); }
+  if(minX===Infinity) return null; return [minX,minY,maxX,maxY];
+}
+
+function fitToSelection(){
+  if(selectedItems.size === 0) return;
+  const display = Array.from(selectedItems);
+  let feats=[];
+  if(currentMode==='usa'){
+    feats = usStatesGeoJSON.features.filter(f=> display.includes(f.properties.name));
+  }else{
+    const dsNames = display.map(findDatasetName);
+    const cFeats = countryGeoJSON.features.filter(f=>{
+      const nm = f.properties.ADMIN || f.properties.NAME || f.properties.name;
+      return dsNames.includes(nm);
+    });
+    const sFeats = seasGeoJSON.features.filter(f=> display.includes(f.properties.name));
+    feats = cFeats.concat(sFeats);
+  }
+  if(feats.length===0) return;
+  const fc = { type:'FeatureCollection', features: feats };
+  const box = bboxFromGeoJSON(fc);
+  if(!box) return;
+  map.fitBounds([[box[0],box[1]],[box[2],box[3]]], { padding: 40, duration: 800 });
+}
+
+function startQuiz(keepSelection=false){
+  if(selectedItems.size===0){ alert('Pick a quiz first.'); return; }
+  quizOrderDisplay = shuffle(Array.from(selectedItems));
+  quizOrderDataset = quizOrderDisplay.map(n=> currentMode==='usa' ? n : findDatasetName(n));
+  quizIndex = 0; correct = 0; total = quizOrderDisplay.length;
+  promptBig.style.display = 'block';
+  refreshLayers();
+
+  const seaNames = new Set(seasGeoJSON?.features.map(f=>f.properties.name) || []);
+  const landListDS = quizOrderDataset.filter(n=>!seaNames.has(n));
+  const seaList = quizOrderDisplay.filter(n=>seaNames.has(n));
+
+  if(currentMode==='usa'){
+    map.setFilter(LAYERS.quizPendingLand, ['in',['get','name'],['literal', quizOrderDisplay]]);
+    // Ensure sea overlays are cleared/hidden
+    if(map.getLayer(LAYERS.quizPendingSea)) map.setFilter(LAYERS.quizPendingSea, ['in',['get','name'],['literal', []]]);
+    if(map.getLayer(LAYERS.quizCorrectSea)) map.setFilter(LAYERS.quizCorrectSea, ['in',['get','name'],['literal', []]]);
+    if(map.getLayer(LAYERS.quizWrongSea)) map.setFilter(LAYERS.quizWrongSea, ['in',['get','name'],['literal', []]]);
+  }else{
+    map.setFilter(LAYERS.quizPendingLand, ['in',['coalesce',['get','ADMIN'],['get','NAME'],['get','name']],['literal', landListDS]]);
+    map.setFilter(LAYERS.quizPendingSea, ['in',['get','name'],['literal', seaList]]);
+  }
+
+  // Clear correct/wrong
+  map.setFilter(LAYERS.quizCorrectLand, ['in',['coalesce',['get','ADMIN'],['get','NAME'],['get','name']],['literal',[]]]);
+  map.setFilter(LAYERS.quizWrongLand, ['in',['coalesce',['get','ADMIN'],['get','NAME'],['get','name']],['literal',[]]]);
+  if(map.getLayer(LAYERS.quizCorrectSea)) map.setFilter(LAYERS.quizCorrectSea, ['in',['get','name'],['literal',[]]]);
+  if(map.getLayer(LAYERS.quizWrongSea)) map.setFilter(LAYERS.quizWrongSea, ['in',['get','name'],['literal',[]]]);
+
+  fitToSelection();
+  showPrompt(quizOrderDisplay[0]);
+}
+
+function newQuiz(){
+  // Stop current quiz and clear overlays. Keep the selected preset so you can start again or choose another.
+  promptBig.style.display = 'none';
+  resultBox.style.display='none';
+  quizOrderDisplay = []; quizOrderDataset = []; quizIndex = 0; correct = 0; total = 0;
+  map.setFilter(LAYERS.quizPendingLand, ['in',['coalesce',['get','ADMIN'],['get','NAME'],['get','name']],['literal',[]]]);
+  map.setFilter(LAYERS.quizCorrectLand, ['in',['coalesce',['get','ADMIN'],['get','NAME'],['get','name']],['literal',[]]]);
+  map.setFilter(LAYERS.quizWrongLand, ['in',['coalesce',['get','ADMIN'],['get','NAME'],['get','name']],['literal',[]]]);
+  if(map.getLayer(LAYERS.quizPendingSea)) map.setFilter(LAYERS.quizPendingSea, ['in',['get','name'],['literal',[]]]);
+  if(map.getLayer(LAYERS.quizCorrectSea)) map.setFilter(LAYERS.quizCorrectSea, ['in',['get','name'],['literal',[]]]);
+  if(map.getLayer(LAYERS.quizWrongSea)) map.setFilter(LAYERS.quizWrongSea, ['in',['get','name'],['literal',[]]]);
+}
+
+function showPrompt(name){ promptNameEl.textContent = name; speak(name); }
+
+function markFeature(datasetName, how){
+  const seaNames = new Set(seasGeoJSON?.features.map(f=>f.properties.name) || []);
+  const isSea = seaNames.has(datasetName);
+  const remainDisplay = quizOrderDisplay.slice(quizIndex+1);
+  const remainDataset = quizOrderDataset.slice(quizIndex+1);
+  const remainLandDS = remainDataset.filter(n=>!seaNames.has(n));
+  const remainSeaDisplay = remainDisplay.filter(n=>seaNames.has(n));
+
+  if(currentMode==='usa'){
+    map.setFilter(LAYERS.quizPendingLand, ['in',['get','name'],['literal', remainDisplay]]);
+    const id = (how==='correct')? LAYERS.quizCorrectLand : LAYERS.quizWrongLand;
+    const existing = map.getFilter(id);
+    const already = (existing && existing[2] && existing[2][1] && Array.isArray(existing[2][1])) ? existing[2][1] : [];
+    const displayName = quizOrderDisplay[quizIndex];
+    map.setFilter(id, ['in',['get','name'],['literal', already.concat([displayName])]]);
+  }else{
+    map.setFilter(LAYERS.quizPendingLand, ['in',['coalesce',['get','ADMIN'],['get','NAME'],['get','name']],['literal', remainLandDS]]);
+    map.setFilter(LAYERS.quizPendingSea, ['in',['get','name'],['literal', remainSeaDisplay]]);
+    if(isSea){
+      const id = (how==='correct')? LAYERS.quizCorrectSea : LAYERS.quizWrongSea;
+      const existing = map.getFilter(id);
+      const arr = (existing && existing[2] && existing[2][1] && Array.isArray(existing[2][1])) ? existing[2][1] : [];
+      const displaySea = quizOrderDisplay[quizIndex];
+      map.setFilter(id, ['in',['get','name'],['literal', arr.concat([displaySea])]]);
+    }else{
+      const id = (how==='correct')? LAYERS.quizCorrectLand : LAYERS.quizWrongLand;
+      const existing = map.getFilter(id);
+      const arr = (existing && existing[2] && existing[2][1] && Array.isArray(existing[2][1])) ? existing[2][1] : [];
+      map.setFilter(id, ['in',['coalesce',['get','ADMIN'],['get','NAME'],['get','name']],['literal', arr.concat([datasetName])]]);
+    }
+  }
+}
+
+function endQuiz(){
+  promptBig.style.display='none';
+  const pct = Math.round((correct/total)*100);
+  gradeEl.textContent = `Score: ${correct}/${total}`;
+  percentEl.textContent = `${pct}% correct`;
+  resultBox.style.display='block';
+}
+
+function loadPreset(preset, opts={autoshow:true}){
+  if(!preset) return;
+  currentMode = (preset.continent==='USA') ? 'usa' : 'world';
+  selectedItems = new Set(preset.items||[]); // display names
+  setQuizInfo(preset.title);
+  refreshLayers();
+  fitToSelection();
+  if(opts.autoshow && selectedItems.size){
+    const go = confirm(`Loaded preset: ${preset.title}. Start now?`);
+    if(go) startQuiz(true);
+  }
+}
+
+// ======= DEV TESTS (runtime console assertions) =======
+function runBBoxTests(){
+  const fc1 = { type:'FeatureCollection', features:[{ type:'Feature', geometry:{ type:'Polygon', coordinates:[[[0,0],[10,0],[10,10],[0,10],[0,0]]]} }]};
+  console.assert(JSON.stringify(bboxFromGeoJSON(fc1)) === JSON.stringify([0,0,10,10]), 'BBox Test 1 failed');
+  const fc2 = { type:'FeatureCollection', features:[{ type:'Feature', geometry:{ type:'MultiPolygon', coordinates:[ [ [[-5,-2],[3,-2],[3,2],[-5,2],[-5,-2]] ], [ [[20,5],[25,5],[25,8],[20,8],[20,5]] ] ] }}]};
+  console.assert(JSON.stringify(bboxFromGeoJSON(fc2)) === JSON.stringify([-5,-2,25,8]), 'BBox Test 2 failed');
+  const fc3 = { type:'FeatureCollection', features:[{ type:'Feature', geometry:{ type:'GeometryCollection', geometries:[{type:'Point', coordinates:[-1,-1]},{type:'LineString', coordinates:[[2,2],[3,3]]}]}}]};
+  console.assert(JSON.stringify(bboxFromGeoJSON(fc3)) === JSON.stringify([-1,-1,3,3]), 'BBox Test 3 failed');
+}
+</script>
+
+</body>
+</html>

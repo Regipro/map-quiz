@@ -1,0 +1,10 @@
+{
+  "name": "Map Quiz",
+  "short_name": "MapQuiz",
+  "start_url": "/<YOUR_USER>/<REPO_NAME>/",
+  "scope": "/<YOUR_USER>/<REPO_NAME>/",
+  "display": "standalone",
+  "background_color": "#0b1220",
+  "theme_color": "#0b1220",
+  "icons": []
+}
