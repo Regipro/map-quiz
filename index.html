@@ -631,5 +631,42 @@ function runBBoxTests(){
 }
 </script>
 
+<script>
+async function checkForAppUpdate() {
+  if (!('serviceWorker' in navigator)) { location.reload(); return; }
+
+  const reg = await navigator.serviceWorker.getRegistration();
+  if (!reg) { location.reload(); return; }
+
+  // Pull the latest sw.js
+  await reg.update();
+
+  // If a new SW is waiting, tell it to activate and reload when ready
+  if (reg.waiting) {
+    const onChange = () => location.reload();
+    navigator.serviceWorker.addEventListener('controllerchange', onChange, { once: true });
+    reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+    return;
+  }
+
+  // If one is installing, wait, then re-check
+  if (reg.installing) {
+    await new Promise(res => reg.installing.addEventListener('statechange', () => {
+      if (reg.installing.state === 'installed') res();
+    }));
+    return checkForAppUpdate();
+  }
+
+  // Fallback: normal reload
+  location.reload();
+}
+
+// Optional: auto-check whenever the app returns to foreground
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') checkForAppUpdate();
+});
+</script>
+
+
 </body>
 </html>
